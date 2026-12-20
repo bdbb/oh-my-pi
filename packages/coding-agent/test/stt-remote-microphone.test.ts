@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "bun:test";
 import { dictationCapture } from "@oh-my-pi/pi-coding-agent/stt/remote-microphone";
-import { openMicrophone } from "@oh-my-pi/pi-coding-agent/utils/microphone";
+import * as microphone from "@oh-my-pi/pi-coding-agent/utils/microphone";
 import { TspConnection } from "@oh-my-pi/pi-tui/native/connection";
 import type { TspEvent, TspReply } from "@oh-my-pi/pi-wire";
 import { FakeTern } from "../../tui/test/native/fake-tern";
@@ -31,13 +31,56 @@ function pane(features = ["mic-stream"]) {
 	return { link, route, audio, queries, abort, start, reply, event };
 }
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+	vi.restoreAllMocks();
+	vi.useRealTimers();
+});
 
 describe("dictation through a Tern viewer", () => {
-	test("a local key stays local, and an unavailable remote never records the server or a bystander", async () => {
+	test("an unconfirmed handshake is not a local pane, but terminals without audio routing still work", async () => {
+		const local = vi.spyOn(microphone, "openMicrophone").mockRejectedValue(new Error("local permission denied"));
+		const link = TspConnection.assume(new FakeTern());
+		const p = pane([]);
+		await expect(dictationCapture(() => link)(p.audio, p.abort.signal)).rejects.toThrow("still connecting");
+		await expect(pane(["live-audio"]).route()(p.audio, p.abort.signal)).rejects.toThrow("still connecting");
+		expect(local).not.toHaveBeenCalled();
+		await expect(p.route()(p.audio, p.abort.signal)).rejects.toThrow("local permission denied");
+		expect(local).toHaveBeenCalledTimes(1);
+		link.close();
+	});
+
+	test("a hold before the first endpoint report cannot open the host mic or transfer to a later viewer", async () => {
+		const local = vi.spyOn(microphone, "openMicrophone").mockRejectedValue(new Error("opened host mic"));
+		const p = pane();
+		const early = p.route();
+		p.event({ ev: "audio-endpoints", active: viewer.id, remote: true, endpoints: [viewer] });
+		await expect(early(p.audio, p.abort.signal)).rejects.toThrow("still connecting");
+		expect(local).not.toHaveBeenCalled();
+		expect(p.queries()).toEqual([]);
+
+		const opening = p.route()(p.audio, p.abort.signal);
+		expect(p.queries()).toEqual([expect.objectContaining({ q: "mic-open", endpoint: viewer.id })]);
+		p.abort.abort();
+		await expect(opening).rejects.toThrow();
+	});
+
+	test("a local hold cannot open the host microphone after a remote viewer takes over", async () => {
+		const local = vi.spyOn(microphone, "openMicrophone").mockRejectedValue(new Error("opened host mic"));
 		const p = pane();
 		p.event({ ev: "audio-endpoints", endpoints: [viewer] });
-		expect(p.route()).toBe(openMicrophone);
+		const chosen = p.route();
+		p.event({ ev: "audio-endpoints", active: viewer.id, remote: true, endpoints: [viewer] });
+		await expect(chosen(p.audio, p.abort.signal)).rejects.toThrow("viewer changed");
+		expect(local).not.toHaveBeenCalled();
+		expect(p.queries()).toEqual([]);
+	});
+
+	test("a local key stays local, and an unavailable remote never records the server or a bystander", async () => {
+		const local = vi.spyOn(microphone, "openMicrophone").mockRejectedValue(new Error("local permission denied"));
+		const p = pane();
+		p.event({ ev: "audio-endpoints", endpoints: [viewer] });
+		await expect(p.route()(p.audio, p.abort.signal)).rejects.toThrow("local permission denied");
+		expect(local).toHaveBeenCalledTimes(1);
 		p.event({ ev: "audio-endpoints", remote: true, endpoints: [viewer] });
 		await expect(p.route()(p.audio, p.abort.signal)).rejects.toThrow("active Tern viewer");
 		p.event({ ev: "audio-endpoints", active: "old", endpoints: [viewer, { id: "old", label: "host" }] });

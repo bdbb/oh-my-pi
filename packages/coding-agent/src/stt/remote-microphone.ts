@@ -14,7 +14,7 @@ export interface CaptureHandle {
 }
 
 export type CaptureFactory = (onAudio: MicrophoneAudio, signal: AbortSignal) => Promise<CaptureHandle>;
-type Link = Pick<TspConnection, "hasFeature" | "sendJson" | "onEvent" | "onReply" | "onClosing"> & {
+type Link = Pick<TspConnection, "confirmation" | "hasFeature" | "sendJson" | "onEvent" | "onReply" | "onClosing"> & {
 	audioEndpoints(): TspAudioEndpoints | undefined;
 };
 
@@ -23,7 +23,23 @@ export function dictationCapture(current: () => Link | undefined = nativeTspConn
 	const link = current();
 	if (!link) return openMicrophone;
 	const state = link.audioEndpoints();
-	if (!state?.remote && !state?.active) return openMicrophone;
+	// Before the first endpoint report we cannot attribute this gesture, even if a viewer appears during preflight.
+	if (!state && (link.confirmation !== "confirmed" || link.hasFeature(FEATURE) || link.hasFeature("live-audio"))) {
+		return async (_onAudio, signal) => {
+			signal.throwIfAborted();
+			throw new Error("Tern was still connecting when dictation started. Try dictating again.");
+		};
+	}
+	if (!state?.remote && !state?.active) {
+		return (onAudio, signal) => {
+			signal.throwIfAborted();
+			const latest = link.audioEndpoints();
+			if (link !== current() || latest?.active || latest?.remote) {
+				return Promise.reject(new Error("The active Tern viewer changed. Try dictating again."));
+			}
+			return openMicrophone(onAudio, signal);
+		};
+	}
 	const endpoint = state.active;
 	return (onAudio, signal) => {
 		signal.throwIfAborted();
