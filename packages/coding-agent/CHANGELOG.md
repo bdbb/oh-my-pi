@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `/btw` questions and mid-turn asides no longer fail with "prompt is too long" in long runs: older side lookups, then older side questions, are left out once the request passes the compaction threshold, which also makes each aside in a long run cheaper.
+
 ## [19.8.14] - 2026-12-24
 
 ### Added
